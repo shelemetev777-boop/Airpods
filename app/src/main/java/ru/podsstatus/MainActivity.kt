@@ -162,25 +162,24 @@ class MainActivity : Activity() {
         if (nibble == 15) "—" else "${if (nibble >= 10) 100 else nibble * 10}%"
 
     private fun decodeAirPods(data: ByteArray): String? {
-        // Android manufacturer data contains Continuity type + length, then 25-byte message.
+        // Manufacturer data begins with Continuity type/length (07 19), followed by the
+        // 25-byte Proximity message. Layout cross-checked against CAPod AirPodsGen5 fixtures.
         if (data.size < 27 || (data[0].toInt() and 0xFF) != 0x07 || (data[1].toInt() and 0xFF) != 0x19) return null
         val prefix = data[2].toInt() and 0xFF
         val model = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
         if (model != 0x3620) return null
         if (prefix != 0x01) {
-            return "AirPods 5 найдены. Это служебный пакет, не содержащий открытого статуса. Ожидаем статусный BLE-пакет."
+            return "AirPods 5 найдены. Служебный пакет; ожидаем пакет состояния."
         }
 
-        // Layout verified against CAPod's AirPods 5 protocol fixtures:
-        // prefix, model(2), status, pod battery nibbles, flags, case battery,
-        // lid state, color, connection suffix, encrypted payload(16).
         val state = data[5].toInt() and 0xFF
         val pods = data[6].toInt() and 0xFF
-        val flags = data[7].toInt() and 0x0F
-        val caseNibble = (data[8].toInt() and 0xFF) and 0x0F
-        val lidRaw = data[9].toInt() and 0xFF
+        val flagsAndCase = data[7].toInt() and 0xFF
+        val flags = (flagsAndCase ushr 4) and 0x0F
+        val caseNibble = flagsAndCase and 0x0F
+        val lidRaw = data[8].toInt() and 0xFF
 
-        // When status bit 5 is clear, left/right battery nibbles are swapped.
+        // CAPod: left/right nibbles and charging bits swap with the primary microphone bit.
         val flipped = (state and 0x20) == 0
         val leftNibble = if (flipped) (pods ushr 4) and 0x0F else pods and 0x0F
         val rightNibble = if (flipped) pods and 0x0F else (pods ushr 4) and 0x0F
@@ -188,10 +187,13 @@ class MainActivity : Activity() {
         val rightCharging = (flags and (if (flipped) 0x01 else 0x02)) != 0
         val caseCharging = (flags and 0x04) != 0
 
-        val hasCaseContext = (state and (0x40 or 0x10 or 0x04)) != 0
-        val lidReliable = (state and (0x40 or 0x04)) != 0
+        val thisPodInCase = (state and 0x40) != 0
+        val onePodInCase = (state and 0x10) != 0
+        val bothPodsInCase = (state and 0x04) != 0
+        val hasCaseContext = thisPodInCase || onePodInCase || bothPodsInCase
+        val lidReliable = thisPodInCase || bothPodsInCase
         val lidText = when {
-            !hasCaseContext -> "наушники вне кейса"
+            !hasCaseContext -> "вне кейса"
             !lidReliable -> "неизвестно"
             (lidRaw and 0x08) == 0 -> "открыта"
             else -> "закрыта"
@@ -203,7 +205,7 @@ class MainActivity : Activity() {
             append("Правый: ${batteryLabel(rightNibble)}${if (rightCharging) " · заряжается" else ""}\\n")
             append("Кейс: ${batteryLabel(caseNibble)}${if (caseCharging) " · заряжается" else ""}\\n")
             append("Крышка: ${lidText}\\n")
-            append("Точность 1%: пока нет ключа шифрования")
+            append("Точность 1%: требуется ключ шифрования")
         }
     }
 
