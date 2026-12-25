@@ -9,8 +9,8 @@ android {
         applicationId = "ru.podsstatus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.1-diagnostic"
+        versionCode = 2
+        versionName = "0.3.0-airpods5"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
