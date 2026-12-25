@@ -67,7 +67,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(results) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(TextView(this).apply {
-            text = "Заряд считывается из открытых BLE-пакетов Apple. Точность публичного пакета — примерно 10%; более точные данные могут требовать ключей сопряжения."
+            text = "Публичные BLE-данные Apple дают заряд шагом 10%. Точные проценты (1%) доступны после получения ключа шифрования AirPods."
             textSize = 12f; setTextColor(muted); setPadding(2, 16, 2, 0)
         })
         setContentView(root)
@@ -162,35 +162,48 @@ class MainActivity : Activity() {
         if (nibble == 15) "—" else "${if (nibble >= 10) 100 else nibble * 10}%"
 
     private fun decodeAirPods(data: ByteArray): String? {
-        // Manufacturer payload: 07 19 + 25-byte Continuity message.
-        if (data.size < 11 || (data[0].toInt() and 0xFF) != 0x07 || (data[1].toInt() and 0xFF) != 0x19) return null
+        // Android manufacturer data contains Continuity type + length, then 25-byte message.
+        if (data.size < 27 || (data[0].toInt() and 0xFF) != 0x07 || (data[1].toInt() and 0xFF) != 0x19) return null
         val prefix = data[2].toInt() and 0xFF
         val model = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
-        if (model != 0x3620) return null // AirPods 5 model code confirmed in CAPod's device registry.
+        if (model != 0x3620) return null
         if (prefix != 0x01) {
-            return "Apple model 0x3620 (AirPods 5) найден. Получен служебный пакет; в нём нет открытых процентов заряда. Продолжаем слушать BLE-пакеты."
+            return "AirPods 5 найдены. Это служебный пакет, не содержащий открытого статуса. Ожидаем статусный BLE-пакет."
         }
 
+        // Layout verified against CAPod's AirPods 5 protocol fixtures:
+        // prefix, model(2), status, pod battery nibbles, flags, case battery,
+        // lid state, color, connection suffix, encrypted payload(16).
         val state = data[5].toInt() and 0xFF
         val pods = data[6].toInt() and 0xFF
-        val caseFlags = data[7].toInt() and 0xFF
+        val flags = data[7].toInt() and 0x0F
+        val caseNibble = (data[8].toInt() and 0xFF) and 0x0F
+        val lidRaw = data[9].toInt() and 0xFF
+
+        // When status bit 5 is clear, left/right battery nibbles are swapped.
         val flipped = (state and 0x20) == 0
         val leftNibble = if (flipped) (pods ushr 4) and 0x0F else pods and 0x0F
         val rightNibble = if (flipped) pods and 0x0F else (pods ushr 4) and 0x0F
-        val flags = (caseFlags ushr 4) and 0x0F
-        val caseNibble = caseFlags and 0x0F
         val leftCharging = (flags and (if (flipped) 0x02 else 0x01)) != 0
         val rightCharging = (flags and (if (flipped) 0x01 else 0x02)) != 0
         val caseCharging = (flags and 0x04) != 0
-        val lid = data[8].toInt() and 0xFF
-        val lidText = if ((lid and 0x08) == 0) "открыт" else "закрыт"
+
+        val hasCaseContext = (state and (0x40 or 0x10 or 0x04)) != 0
+        val lidReliable = (state and (0x40 or 0x04)) != 0
+        val lidText = when {
+            !hasCaseContext -> "наушники вне кейса"
+            !lidReliable -> "неизвестно"
+            (lidRaw and 0x08) == 0 -> "открыта"
+            else -> "закрыта"
+        }
 
         return buildString {
-            append("AirPods 5 · заряд по BLE\n")
-            append("Левый: ${batteryLabel(leftNibble)}${if (leftCharging) " · заряжается" else ""}\n")
-            append("Правый: ${batteryLabel(rightNibble)}${if (rightCharging) " · заряжается" else ""}\n")
-            append("Кейс: ${batteryLabel(caseNibble)}${if (caseCharging) " · заряжается" else ""}\n")
-            append("Крышка кейса: ${lidText}")
+            append("AirPods 5 · публичные данные (шаг 10%)\\n")
+            append("Левый: ${batteryLabel(leftNibble)}${if (leftCharging) " · заряжается" else ""}\\n")
+            append("Правый: ${batteryLabel(rightNibble)}${if (rightCharging) " · заряжается" else ""}\\n")
+            append("Кейс: ${batteryLabel(caseNibble)}${if (caseCharging) " · заряжается" else ""}\\n")
+            append("Крышка: ${lidText}\\n")
+            append("Точность 1%: пока нет ключа шифрования")
         }
     }
 
