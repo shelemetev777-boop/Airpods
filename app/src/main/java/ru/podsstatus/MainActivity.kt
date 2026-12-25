@@ -33,7 +33,8 @@ class MainActivity : Activity() {
     private val appleCandidates = linkedMapOf<String, String>()
     private val requestCode = 501
     private val connectedAddresses = mutableSetOf<String>()
-    private val profileListeners = mutableListOf<BluetoothProfile>()
+    private val profileProxies = mutableMapOf<Int, BluetoothProfile>()
+    private val requestedProfiles = mutableSetOf<Int>()
     private var receiverRegistered = false
 
     private val connectionReceiver = object : BroadcastReceiver() {
@@ -102,34 +103,44 @@ class MainActivity : Activity() {
         requestAndRefreshProfiles()
     }
 
-    private fun onProfileConnected(profile: BluetoothProfile) {
-        try {
-            connectedAddresses.clear()
-            listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP).forEach { id ->
-                try {
-                    val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
-                    manager.adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
-                        override fun onServiceConnected(profileId: Int, proxy: BluetoothProfile) {
-                            try {
-                                proxy.connectedDevices.forEach { connectedAddresses.add(it.address) }
-                                refreshPairedDevices()
-                            } catch (_: SecurityException) {}
-                        }
-                        override fun onServiceDisconnected(profileId: Int) {}
-                    }, id)
-                } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
-    }
-
     private fun requestAndRefreshProfiles() {
         try {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
             val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
-            if (adapter.isEnabled && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
-                // Profile state is refreshed when the activity resumes and on ACL broadcasts.
-                refreshPairedDevices()
+            if (!adapter.isEnabled) return
+            listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP).forEach { profileId ->
+                if (requestedProfiles.add(profileId)) {
+                    val accepted = adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
+                        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                            profileProxies[profile] = proxy
+                            refreshConnectedDevices()
+                        }
+                        override fun onServiceDisconnected(profile: Int) {
+                            profileProxies.remove(profile)
+                            refreshConnectedDevices()
+                        }
+                    }, profileId)
+                    if (!accepted) requestedProfiles.remove(profileId)
+                }
             }
-        } catch (_: Exception) {}
+            refreshConnectedDevices()
+            refreshPairedDevices()
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun refreshConnectedDevices() {
+        try {
+            connectedAddresses.clear()
+            profileProxies.values.forEach { proxy ->
+                proxy.connectedDevices.forEach { connectedAddresses.add(it.address) }
+            }
+            refreshPairedDevices()
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
     }
 
     private fun registerConnectionReceiver() {
@@ -341,6 +352,11 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopScan()
+        try {
+            val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            profileProxies.forEach { (profile, proxy) -> adapter.closeProfileProxy(profile, proxy) }
+            profileProxies.clear()
+        } catch (_: Exception) {}
         try { if (receiverRegistered) unregisterReceiver(connectionReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
