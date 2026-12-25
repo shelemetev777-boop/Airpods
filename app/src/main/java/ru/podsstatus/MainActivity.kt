@@ -160,10 +160,7 @@ class MainActivity : Activity() {
                     results.removeAllViews()
                     airpods.forEach { device ->
                         val connected = device.address in connectedAddresses
-                        val battery = if (Build.VERSION.SDK_INT >= 33) {
-                            try { device.batteryLevel } catch (_: Exception) { -1 }
-                        } else -1
-                        val batteryText = if (battery in 0..100) " · заряд Bluetooth: $battery%" else ""
+                        val batteryText = ""
                         addCard(
                             if (connected) " ${device.name ?: "AirPods"} · ПОДКЛЮЧЕНЫ" else " ${device.name ?: "AirPods"} · СОПРЯЖЕНЫ",
                             (if (connected) "Телефон видит активное Bluetooth-подключение." else "Устройство сохранено в сопряжённых, но сейчас не подключено.") + batteryText + "\\nЗаряд левого/правого наушника и кейса может приходить отдельно через BLE."
