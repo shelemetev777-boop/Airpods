@@ -56,7 +56,7 @@ class MainActivity : Activity() {
         status = TextView(this).apply {
             text = "Готов к поиску"
             textSize = 15f; setTextColor(silver); setPadding(16, 16, 16, 16)
-            background = rounded(panel, 18)
+            background = rounded(panel, 18f)
         }
         root.addView(status)
         scanButton = Button(this).apply {
@@ -86,7 +86,7 @@ class MainActivity : Activity() {
     private fun addCard(title: String, detail: String) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(16, 14, 16, 14)
-            background = rounded(panel, 16)
+            background = rounded(panel, 16f)
         }
         card.addView(TextView(this).apply {
             text = title; textSize = 15f; setTextColor(silver)
