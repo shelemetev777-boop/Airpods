@@ -23,6 +23,7 @@ class MainActivity : Activity() {
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
     private val found = linkedMapOf<String, String>()
+    private val appleCandidates = linkedMapOf<String, String>()
     private val requestCode = 501
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,7 +45,7 @@ class MainActivity : Activity() {
             setTextColor(silver); setPadding(0, 12, 0, 4)
         })
         root.addView(TextView(this).apply {
-            text = "Расширенная диагностика Bluetooth"
+            text = "Мониторинг AirPods по Bluetooth"
             textSize = 14f; setTextColor(muted); setPadding(0, 0, 0, 22)
         })
         status = TextView(this).apply {
@@ -59,18 +60,18 @@ class MainActivity : Activity() {
         }
         root.addView(scanButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 14; bottomMargin = 18 })
         root.addView(TextView(this).apply {
-            text = "ВСЕ ОБНАРУЖЕННЫЕ УСТРОЙСТВА"
+            text = "СОСТОЯНИЕ AIRPODS"
             textSize = 11f; letterSpacing = .16f; setTextColor(muted); setPadding(2, 0, 0, 10)
         })
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(results) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(TextView(this).apply {
-            text = "Эта версия показывает все BLE-устройства поблизости, а не только Apple. Так мы проверим, работает ли сканирование на телефоне и передают ли AirPods рекламные пакеты."
+            text = "Заряд считывается из открытых BLE-пакетов Apple. Точность публичного пакета — примерно 10%; более точные данные могут требовать ключей сопряжения."
             textSize = 12f; setTextColor(muted); setPadding(2, 16, 2, 0)
         })
         setContentView(root)
-        addCard("Ожидание", "Нажми «Сканировать BLE». Для проверки открой кейс рядом с телефоном.")
+        addCard("AirPods пока не найдены", "Открой кейс рядом с телефоном и запусти поиск.")
     }
 
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply {
@@ -83,10 +84,10 @@ class MainActivity : Activity() {
             background = rounded(panel, 16f)
         }
         card.addView(TextView(this).apply {
-            text = title; textSize = 15f; setTextColor(silver)
+            text = title; textSize = 16f; setTextColor(silver)
         })
         card.addView(TextView(this).apply {
-            text = detail; textSize = 12f; setTextColor(muted); setPadding(0, 7, 0, 0)
+            text = detail; textSize = 13f; setTextColor(muted); setPadding(0, 7, 0, 0)
         })
         results.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10 })
     }
@@ -104,7 +105,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == this.requestCode && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) startScan()
-        else status.text = "Нужны разрешения: Устройства поблизости и точное местоположение. Разреши их в настройках приложения."
+        else status.text = "Нужны разрешения «Устройства поблизости» и местоположение. Разреши их в настройках приложения."
     }
 
     private fun startScan() {
@@ -117,10 +118,11 @@ class MainActivity : Activity() {
         scanner = adapter.bluetoothLeScanner
         if (scanner == null) { status.text = "BLE-сканер недоступен."; return }
         found.clear()
+        appleCandidates.clear()
         results.removeAllViews()
         scanning = true
         scanButton.text = "ОСТАНОВИТЬ ПОИСК"
-        status.text = "Сканируем все BLE-устройства…"
+        status.text = "Ищем рекламные пакеты AirPods…"
         try {
             scanner?.startScan(null, ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -139,55 +141,77 @@ class MainActivity : Activity() {
         }
         status.postDelayed({
             if (scanning) stopScan()
-            if (found.isEmpty()) addCard("BLE-устройства не найдены", "Проверь, что Bluetooth включён и приложению разрешены «Устройства поблизости». Если список пуст, пришли мне скриншот этого экрана.")
-        }, 25000)
+            if (appleCandidates.isEmpty()) {
+                addCard("AirPods не обнаружены", "Открой крышку кейса и повтори сканирование рядом с телефоном.")
+            }
+        }, 30000)
     }
 
     private fun stopScan() {
         try { scanner?.stopScan(callback) } catch (_: Exception) {}
         scanning = false
         scanButton.text = "СКАНИРОВАТЬ BLE"
-        status.text = "Поиск завершён · устройств: ${found.size}"
+        status.text = if (appleCandidates.isEmpty()) {
+            "Поиск завершён · AirPods не найдены"
+        } else {
+            "Поиск завершён · пакетов AirPods: ${appleCandidates.size}"
+        }
+    }
+
+    private fun batteryLabel(nibble: Int): String =
+        if (nibble == 15) "—" else "${if (nibble >= 10) 100 else nibble * 10}%"
+
+    private fun decodeAirPods(data: ByteArray): String? {
+        // Manufacturer payload: 07 19 + 25-byte Continuity message.
+        if (data.size < 11 || (data[0].toInt() and 0xFF) != 0x07 || (data[1].toInt() and 0xFF) != 0x19) return null
+        val prefix = data[2].toInt() and 0xFF
+        val model = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+        if (model != 0x3620) return null // AirPods 5 model code confirmed in CAPod's device registry.
+        if (prefix != 0x01) {
+            return "Apple model 0x3620 (AirPods 5) найден. Получен служебный пакет; в нём нет открытых процентов заряда. Продолжаем слушать BLE-пакеты."
+        }
+
+        val state = data[5].toInt() and 0xFF
+        val pods = data[6].toInt() and 0xFF
+        val caseFlags = data[7].toInt() and 0xFF
+        val flipped = (state and 0x20) == 0
+        val leftNibble = if (flipped) (pods ushr 4) and 0x0F else pods and 0x0F
+        val rightNibble = if (flipped) pods and 0x0F else (pods ushr 4) and 0x0F
+        val flags = (caseFlags ushr 4) and 0x0F
+        val caseNibble = caseFlags and 0x0F
+        val leftCharging = (flags and (if (flipped) 0x02 else 0x01)) != 0
+        val rightCharging = (flags and (if (flipped) 0x01 else 0x02)) != 0
+        val caseCharging = (flags and 0x04) != 0
+        val lid = data[8].toInt() and 0xFF
+        val lidText = if ((lid and 0x08) == 0) "открыт" else "закрыт"
+
+        return buildString {
+            append("AirPods 5 · заряд по BLE\n")
+            append("Левый: ${batteryLabel(leftNibble)}${if (leftCharging) " · заряжается" else ""}\n")
+            append("Правый: ${batteryLabel(rightNibble)}${if (rightCharging) " · заряжается" else ""}\n")
+            append("Кейс: ${batteryLabel(caseNibble)}${if (caseCharging) " · заряжается" else ""}\n")
+            append("Крышка кейса: ${lidText}")
+        }
     }
 
     private val callback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val address = try { result.device.address ?: "unknown-${System.identityHashCode(result)}" }
-                catch (_: SecurityException) { "unknown-${System.identityHashCode(result)}" }
-            if (found.containsKey(address)) return
-            val record = result.scanRecord
-            val name = try {
-                result.device.name ?: record?.deviceName ?: "BLE-устройство"
-            } catch (_: SecurityException) { record?.deviceName ?: "BLE-устройство" }
-            val manufacturer = record?.manufacturerSpecificData
-            val details = StringBuilder()
-            details.append("Адрес: ").append(address)
-            details.append("\\nСигнал: ").append(result.rssi).append(" dBm")
-            var isApple = false
-            if (manufacturer != null && manufacturer.size() > 0) {
-                for (i in 0 until manufacturer.size()) {
-                    val id = manufacturer.keyAt(i)
-                    val data = manufacturer.valueAt(i)
-                    if (id == 0x004C) isApple = true
-                    val hex = data.joinToString(" ") { "%02X".format(it) }
-                    details.append("\\nManufacturer ID 0x").append("%04X".format(id)).append(": ").append(hex)
-                }
-            } else {
-                details.append("\\nManufacturer data: нет")
-            }
-            val title = if (isApple) " Apple · $name" else name
-            val detail = details.toString()
+            val record = result.scanRecord ?: return
+            val manufacturer = record.manufacturerSpecificData ?: return
+            val data = manufacturer.get(0x004C) ?: return
+            val decoded = decodeAirPods(data) ?: return
+            val address = try { result.device.address ?: "unknown" } catch (_: SecurityException) { "unknown" }
+            val rssi = result.rssi
             runOnUiThread {
-                if (!found.containsKey(address)) {
-                    found[address] = detail
-                    addCard(title, detail)
-                    status.text = "Найдено BLE-устройств: ${found.size}"
+                appleCandidates[address] = decoded
+                results.removeAllViews()
+                appleCandidates.values.distinct().forEach { addCard(" Apple · AirPods 5", it) }
+                status.text = if (decoded.contains("служебный пакет")) {
+                    "AirPods 5 обнаружены · ожидаем пакет с зарядом"
+                } else {
+                    "AirPods 5 обнаружены · сигнал ${rssi} dBm"
                 }
             }
-        }
-
-        override fun onBatchScanResults(resultsBatch: MutableList<ScanResult>) {
-            for (item in resultsBatch) onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, item)
         }
 
         override fun onScanFailed(errorCode: Int) {
