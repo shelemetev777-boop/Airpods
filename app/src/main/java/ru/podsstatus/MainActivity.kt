@@ -3,6 +3,12 @@ package ru.podsstatus
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.bluetooth.le.*
 import android.content.pm.PackageManager
 import android.os.Build
@@ -25,6 +31,19 @@ class MainActivity : Activity() {
     private val found = linkedMapOf<String, String>()
     private val appleCandidates = linkedMapOf<String, String>()
     private val requestCode = 501
+    private val connectedAddresses = mutableSetOf<String>()
+    private val profileListeners = mutableListOf<BluetoothProfile>()
+    private var receiverRegistered = false
+
+    private val connectionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED ||
+                intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
+                intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                refreshPairedDevices()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,7 +90,90 @@ class MainActivity : Activity() {
             textSize = 12f; setTextColor(muted); setPadding(2, 16, 2, 0)
         })
         setContentView(root)
-        addCard("AirPods пока не найдены", "Открой кейс рядом с телефоном и запусти поиск.")
+        addCard("Ожидаем AirPods", "Подключи наушники к телефону. Приложение будет проверять сопряжённые устройства.")
+        registerConnectionReceiver()
+        requestAndRefreshProfiles()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPairedDevices()
+        requestAndRefreshProfiles()
+    }
+
+    private fun onProfileConnected(profile: BluetoothProfile) {
+        try {
+            connectedAddresses.clear()
+            listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP).forEach { id ->
+                try {
+                    val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
+                    manager.adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
+                        override fun onServiceConnected(profileId: Int, proxy: BluetoothProfile) {
+                            try {
+                                proxy.connectedDevices.forEach { connectedAddresses.add(it.address) }
+                                refreshPairedDevices()
+                            } catch (_: SecurityException) {}
+                        }
+                        override fun onServiceDisconnected(profileId: Int) {}
+                    }, id)
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun requestAndRefreshProfiles() {
+        try {
+            val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            if (adapter.isEnabled && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                // Profile state is refreshed when the activity resumes and on ACL broadcasts.
+                refreshPairedDevices()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun registerConnectionReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(connectionReceiver, filter, RECEIVER_NOT_EXPORTED)
+            else registerReceiver(connectionReceiver, filter)
+            receiverRegistered = true
+        } catch (_: Exception) {}
+    }
+
+    private fun refreshPairedDevices() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
+            val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter ?: return
+            if (!adapter.isEnabled) return
+            val airpods = adapter.bondedDevices.filter {
+                val n = (it.name ?: "").lowercase()
+                n.contains("airpods")
+            }
+            runOnUiThread {
+                if (airpods.isNotEmpty()) {
+                    results.removeAllViews()
+                    airpods.forEach { device ->
+                        val connected = device.address in connectedAddresses
+                        val battery = if (Build.VERSION.SDK_INT >= 33) {
+                            try { device.batteryLevel } catch (_: Exception) { -1 }
+                        } else -1
+                        val batteryText = if (battery in 0..100) " · заряд Bluetooth: $battery%" else ""
+                        addCard(
+                            if (connected) " ${device.name ?: "AirPods"} · ПОДКЛЮЧЕНЫ" else " ${device.name ?: "AirPods"} · СОПРЯЖЕНЫ",
+                            (if (connected) "Телефон видит активное Bluetooth-подключение." else "Устройство сохранено в сопряжённых, но сейчас не подключено.") + batteryText + "\\nЗаряд левого/правого наушника и кейса может приходить отдельно через BLE."
+                        )
+                    }
+                    status.text = "Сопряжённые AirPods: ${airpods.size} · обновлено"
+                }
+            }
+        } catch (_: SecurityException) {
+            runOnUiThread { status.text = "Разреши доступ к устройствам поблизости." }
+        } catch (_: Exception) {}
     }
 
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply {
@@ -117,6 +219,7 @@ class MainActivity : Activity() {
         }
         scanner = adapter.bluetoothLeScanner
         if (scanner == null) { status.text = "BLE-сканер недоступен."; return }
+        refreshPairedDevices()
         found.clear()
         appleCandidates.clear()
         results.removeAllViews()
@@ -240,6 +343,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopScan()
+        try { if (receiverRegistered) unregisterReceiver(connectionReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
 }
