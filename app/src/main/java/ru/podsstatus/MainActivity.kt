@@ -268,7 +268,7 @@ class MainActivity : Activity() {
         if (data.size < 27 || (data[0].toInt() and 0xFF) != 0x07 || (data[1].toInt() and 0xFF) != 0x19) return null
         val prefix = data[2].toInt() and 0xFF
         val model = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
-        if (model != 0x3620) return null
+        if (model != 0x3620 && model != 0x3020) return null
         if (prefix != 0x01) {
             return "AirPods 5 найдены. Служебный пакет; ожидаем пакет состояния."
         }
@@ -301,7 +301,7 @@ class MainActivity : Activity() {
         }
 
         return buildString {
-            append("AirPods 5 · публичные данные (шаг 10%)\\n")
+            append("${if (model == 0x3020) "AirPods 5 Wireless Case" else "AirPods 5 USB-C Case"} · публичные данные (шаг 10%)\\n")
             append("Левый: ${batteryLabel(leftNibble)}${if (leftCharging) " · заряжается" else ""}\\n")
             append("Правый: ${batteryLabel(rightNibble)}${if (rightCharging) " · заряжается" else ""}\\n")
             append("Кейс: ${batteryLabel(caseNibble)}${if (caseCharging) " · заряжается" else ""}\\n")
